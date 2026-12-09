@@ -1,6 +1,7 @@
-import os, random, secrets, string, json, time
-from collections import deque
+import asyncio, logging, os, random, secrets, time
+from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -10,12 +11,39 @@ ROLES=['Police','Colonel','Thief','Terrorist','Tax Agent','Business Woman','Poli
 ACTIONS=['income','aid','coup']+ROLES
 BLOCKS={'aid':'Tax Agent','Police':'Police','Thief':'Thief','Terrorist':'Colonel'}
 rooms={}
-app=FastAPI(title='Elmakina Live')
+logger=logging.getLogger('elmakina')
+# Origin allow-list for /ws (comma-separated full origins). localhost is always allowed.
+ALLOWED_ORIGINS={o.strip().rstrip('/').lower() for o in os.environ.get('ALLOWED_ORIGINS','https://elmakina-live.onrender.com').split(',') if o.strip()}
+MAX_ROOMS=int(os.environ.get('MAX_ROOMS','200'))
+MAX_SOCKETS_PER_ROOM=int(os.environ.get('MAX_SOCKETS_PER_ROOM','20'))
+MAX_CONNECTIONS=int(os.environ.get('MAX_CONNECTIONS','500'))
+ROOM_IDLE_TTL=int(os.environ.get('ROOM_IDLE_TTL','7200'))  # seconds idle with no open sockets
+ROOM_MAX_TTL=int(os.environ.get('ROOM_MAX_TTL','43200'))  # seconds idle even with open sockets
+connections=0
+def origin_ok(origin):
+ if not origin:return False
+ o=origin.rstrip('/').lower()
+ if o in ALLOWED_ORIGINS:return True
+ u=urlparse(o);return u.scheme in ('http','https') and u.hostname in ('localhost','127.0.0.1','::1')
+def sweep(now=None):
+ now=now or time.time()
+ for code,r in list(rooms.items()):
+  idle=now-r['updated'];open_sockets=any(p['sockets'] for p in r['players'])
+  if idle>ROOM_MAX_TTL or (idle>ROOM_IDLE_TTL and not open_sockets):rooms.pop(code,None)
+async def sweeper():
+ while True:
+  await asyncio.sleep(300);sweep()
+@asynccontextmanager
+async def lifespan(_app):
+ task=asyncio.create_task(sweeper())
+ try:yield
+ finally:task.cancel()
+app=FastAPI(title='Elmakina Live',lifespan=lifespan)
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
 @app.get('/')
 def index(): return FileResponse(ROOT/'static/index.html')
 @app.get('/health')
-def health(): return {'ok':True,'rooms':len(rooms)}
+def health(): return {'ok':True}
 
 def shuffle(deck): random.SystemRandom().shuffle(deck)
 def alive(p): return len(p['cards'])>0
@@ -79,7 +107,7 @@ def resolve_action(r):
    t['cards'].remove(role);discard(r,role);log(r,f"{t['name']} revealed {role} — Colonel accusation SUCCESS. Card removed.")
    if not alive(t):log(r,f"{t['name']} was eliminated.")
    return endturn(r)
-  n=transfer(a,t,0) # payment already returned to bank; move exact cost out of bank to defender
+  # payment already returned to bank; move exact cost out of bank to defender
   give=min(4,r['bank'],12-t['coins']);r['bank']-=give;t['coins']+=give
   log(r,f"Colonel accusation FALSE. {t['name']} receives {give} coins and must show and exchange their full hand.")
   r['phase']='colonelProof';return
@@ -289,6 +317,8 @@ def pay_tax(r):
  log(r,f"{t['name']} collected {n} coin from {a['name']} as tax.");tax_window(r)
 
 def create_room(pid,n):
+ sweep()
+ if len(rooms)>=MAX_ROOMS:raise ValueError('The server is busy. Try again later.')
  code=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(5))
  while code in rooms:code=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(5))
  r={'code':code,'host':pid,'players':[{'id':pid,'name':n,'coins':0,'cards':[],'sockets':set()}],'started':False,'deck':[],'bank':200,'turn':pid,'round':1,'phase':'lobby','pending':None,'log':[],'passes':[],'losses':[],'resume':None,'updated':time.time(),'chat':[],'diceRounds':[],'diceReady':[],'firstPlayer':None}
@@ -296,7 +326,10 @@ def create_room(pid,n):
 
 @app.websocket('/ws')
 async def socket(ws:WebSocket):
- await ws.accept();r=None;pid=None
+ global connections
+ if not origin_ok(ws.headers.get('origin')) or connections>=MAX_CONNECTIONS:
+  await ws.close(code=1008);return
+ await ws.accept();connections+=1;r=None;pid=None
  try:
   while True:
    msg=await ws.receive_json();typ=msg.get('type')
@@ -310,6 +343,7 @@ async def socket(ws:WebSocket):
     else:
      code=str(msg.get('code','')).strip().upper();r=rooms.get(code)
      if not r:raise ValueError('Room not found. Check the code.')
+     if sum(len(x['sockets']) for x in r['players'])>=MAX_SOCKETS_PER_ROOM:raise ValueError('Room has too many connections.')
      existing=player(r,token)
      if existing:
       pid=token
@@ -321,13 +355,20 @@ async def socket(ws:WebSocket):
    if typ=='ping':await ws.send_json({'type':'pong'});continue
    try:
     execute(r,pid,msg);r['updated']=time.time();await broadcast(r)
-   except (ValueError,KeyError,TypeError,IndexError) as e:
+   except ValueError as e:
     await ws.send_json({'type':'error','message':str(e)})
+   except (KeyError,TypeError,IndexError):
+    logger.exception('invalid message');await ws.send_json({'type':'error','message':'This move is not valid right now.'})
  except WebSocketDisconnect:pass
- except Exception as e:
+ except ValueError as e:  # deliberate user-facing validation messages (join/create)
   try:await ws.send_json({'type':'error','message':str(e)})
-  except:pass
+  except Exception:pass
+ except Exception:
+  logger.exception('websocket error')
+  try:await ws.send_json({'type':'error','message':'Something went wrong. Please reconnect.'})
+  except Exception:pass
  finally:
+  connections-=1
   if r and pid:
    player(r,pid)['sockets'].discard(ws)
    if r['phase']=='lobby' and not r['started'] and not player(r,pid)['sockets']:

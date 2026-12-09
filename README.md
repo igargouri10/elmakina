@@ -30,3 +30,22 @@ Open http://localhost:8000, create a room, and share the room URL with friends. 
 * Role claims that survive challenges exchange the proven card with a fresh one.
 
 This is an interpretation of the evolving house rules. Please test with your group before relying on edge cases.
+
+## Configuration
+
+Optional environment variables (defaults in `server.py`):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ALLOWED_ORIGINS` | `https://elmakina-live.onrender.com` | Comma-separated origins allowed to open `/ws`. `localhost` is always allowed. |
+| `MAX_ROOMS` | 200 | Maximum concurrent rooms. |
+| `MAX_SOCKETS_PER_ROOM` | 20 | Maximum open sockets per room. |
+| `MAX_CONNECTIONS` | 500 | Maximum open WebSocket connections overall. |
+| `ROOM_IDLE_TTL` / `ROOM_MAX_TTL` | 7200 / 43200 | Seconds before an idle room with no sockets / any idle room is swept. |
+
+If you deploy under a different hostname, set `ALLOWED_ORIGINS` to it.
+
+## Development
+
+    pip install -r requirements.txt -r requirements-dev.txt
+    ruff check . && pytest
