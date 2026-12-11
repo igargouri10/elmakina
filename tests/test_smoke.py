@@ -42,6 +42,29 @@ def test_room_cap(monkeypatch):
         assert msg["type"] == "error"
 
 
+def test_security_headers_and_docs_disabled():
+    r = client.get("/health")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["x-frame-options"] == "DENY"
+    assert "default-src 'self'" in r.headers["content-security-policy"]
+    assert client.get("/docs").status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+
+
+def test_per_ip_room_cap(monkeypatch):
+    server.rooms.clear()
+    server.ip_sockets.clear()
+    monkeypatch.setattr(server, "MAX_ROOMS_PER_IP", 1)
+    hdr = {"origin": "http://localhost"}
+    with client.websocket_connect("/ws", headers=hdr) as a:
+        a.send_json({"type": "create", "name": "Ana"})
+        assert a.receive_json()["type"] == "joined"
+        a.receive_json()  # state broadcast
+        with client.websocket_connect("/ws", headers=hdr) as b:
+            b.send_json({"type": "create", "name": "Bob"})
+            assert b.receive_json()["type"] == "error"
+
+
 def test_sweep_removes_idle_rooms():
     server.rooms.clear()
     r = server.create_room("tok", "Ana")
