@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -45,3 +47,27 @@ def test_sweep_removes_idle_rooms():
     r = server.create_room("tok", "Ana")
     server.sweep(now=r["updated"] + server.ROOM_IDLE_TTL + 1)
     assert r["code"] not in server.rooms
+
+
+def test_tokens_never_appear_in_broadcast_state():
+    # A player's secret auth token must never be broadcast: otherwise anyone in
+    # the room could replay another player's token to hijack their seat.
+    server.rooms.clear()
+    hdr = {"origin": "http://localhost"}
+    with client.websocket_connect("/ws", headers=hdr) as a:
+        a.send_json({"type": "create", "name": "Ana"})
+        joined_a = a.receive_json()
+        assert joined_a["type"] == "joined"
+        auth_a, code = joined_a["token"], joined_a["code"]
+        a.receive_json()  # state broadcast after create
+        with client.websocket_connect("/ws", headers=hdr) as b:
+            b.send_json({"type": "join", "name": "Bob", "code": code})
+            joined_b = b.receive_json()
+            assert joined_b["type"] == "joined"
+            auth_b = joined_b["token"]
+            state_msg = a.receive_json()  # Ana's state now that Bob joined
+    blob = json.dumps(state_msg)
+    assert auth_a not in blob and auth_b not in blob
+    # The public id Ana is told she is is not her secret token.
+    assert state_msg["state"]["you"] != auth_a
+    assert auth_a != auth_b
