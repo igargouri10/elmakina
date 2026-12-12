@@ -17,14 +17,21 @@ ALLOWED_ORIGINS={o.strip().rstrip('/').lower() for o in os.environ.get('ALLOWED_
 MAX_ROOMS=int(os.environ.get('MAX_ROOMS','200'))
 MAX_SOCKETS_PER_ROOM=int(os.environ.get('MAX_SOCKETS_PER_ROOM','20'))
 MAX_CONNECTIONS=int(os.environ.get('MAX_CONNECTIONS','500'))
+MAX_SOCKETS_PER_IP=int(os.environ.get('MAX_SOCKETS_PER_IP','20'))  # open sockets one client may hold
+MAX_ROOMS_PER_IP=int(os.environ.get('MAX_ROOMS_PER_IP','5'))  # live rooms one client may own
 ROOM_IDLE_TTL=int(os.environ.get('ROOM_IDLE_TTL','7200'))  # seconds idle with no open sockets
 ROOM_MAX_TTL=int(os.environ.get('ROOM_MAX_TTL','43200'))  # seconds idle even with open sockets
 connections=0
+ip_sockets={}  # client ip -> open socket count, so one client cannot exhaust the global caps
 def origin_ok(origin):
  if not origin:return False
  o=origin.rstrip('/').lower()
  if o in ALLOWED_ORIGINS:return True
  u=urlparse(o);return u.scheme in ('http','https') and u.hostname in ('localhost','127.0.0.1','::1')
+def client_ip(ws):
+ xff=ws.headers.get('x-forwarded-for')
+ if xff:return xff.split(',')[0].strip()
+ return ws.client.host if ws.client else 'unknown'
 def sweep(now=None):
  now=now or time.time()
  for code,r in list(rooms.items()):
@@ -38,7 +45,15 @@ async def lifespan(_app):
  task=asyncio.create_task(sweeper())
  try:yield
  finally:task.cancel()
-app=FastAPI(title='Elmakina Live',lifespan=lifespan)
+app=FastAPI(title='Elmakina Live',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+@app.middleware('http')
+async def security_headers(request,call_next):
+ resp=await call_next(request)
+ resp.headers['X-Content-Type-Options']='nosniff'
+ resp.headers['Referrer-Policy']='no-referrer'
+ resp.headers['X-Frame-Options']='DENY'
+ resp.headers['Content-Security-Policy']="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'"
+ return resp
 app.mount('/static',StaticFiles(directory=ROOT/'static'),name='static')
 @app.get('/')
 def index(): return FileResponse(ROOT/'static/index.html')
@@ -320,8 +335,8 @@ def pay_tax(r):
 def create_room(auth,n):
  sweep()
  if len(rooms)>=MAX_ROOMS:raise ValueError('The server is busy. Try again later.')
- code=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(5))
- while code in rooms:code=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(5))
+ code=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(8))
+ while code in rooms:code=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(8))
  pid=secrets.token_urlsafe(8)
  r={'code':code,'host':pid,'players':[{'id':pid,'auth':auth,'name':n,'coins':0,'cards':[],'sockets':set()}],'started':False,'deck':[],'bank':200,'turn':pid,'round':1,'phase':'lobby','pending':None,'log':[],'passes':[],'losses':[],'resume':None,'updated':time.time(),'chat':[],'diceRounds':[],'diceReady':[],'firstPlayer':None}
  rooms[code]=r;return r
@@ -329,9 +344,10 @@ def create_room(auth,n):
 @app.websocket('/ws')
 async def socket(ws:WebSocket):
  global connections
- if not origin_ok(ws.headers.get('origin')) or connections>=MAX_CONNECTIONS:
+ ip=client_ip(ws)
+ if not origin_ok(ws.headers.get('origin')) or connections>=MAX_CONNECTIONS or ip_sockets.get(ip,0)>=MAX_SOCKETS_PER_IP:
   await ws.close(code=1008);return
- await ws.accept();connections+=1;r=None;pid=None
+ await ws.accept();connections+=1;ip_sockets[ip]=ip_sockets.get(ip,0)+1;r=None;pid=None
  try:
   while True:
    msg=await ws.receive_json();typ=msg.get('type')
@@ -341,7 +357,8 @@ async def socket(ws:WebSocket):
     if not n:raise ValueError('Enter your name.')
     auth=str(msg.get('token') or secrets.token_urlsafe(24))[:200]
     if typ=='create':
-     r=create_room(auth,n);pid=r['host']
+     if sum(1 for rm in rooms.values() if rm.get('owner_ip')==ip)>=MAX_ROOMS_PER_IP:raise ValueError('Too many rooms from your connection. Try again later.')
+     r=create_room(auth,n);r['owner_ip']=ip;pid=r['host']
     else:
      code=str(msg.get('code','')).strip().upper();r=rooms.get(code)
      if not r:raise ValueError('Room not found. Check the code.')
@@ -371,6 +388,8 @@ async def socket(ws:WebSocket):
   except Exception:pass
  finally:
   connections-=1
+  ip_sockets[ip]=ip_sockets.get(ip,1)-1
+  if ip_sockets.get(ip,0)<=0:ip_sockets.pop(ip,None)
   if r and pid:
    player(r,pid)['sockets'].discard(ws)
    if r['phase']=='lobby' and not r['started'] and not player(r,pid)['sockets']:
