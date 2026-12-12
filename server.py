@@ -49,6 +49,7 @@ def shuffle(deck): random.SystemRandom().shuffle(deck)
 def alive(p): return len(p['cards'])>0
 def log(r,s):r['log'].append(s);r['log']=r['log'][-65:]
 def player(r,pid):return next((p for p in r['players'] if p['id']==pid),None)
+def player_by_auth(r,auth):return next((p for p in r['players'] if p.get('auth')==auth),None)
 def name(r,pid):
  p=player(r,pid);return p['name'] if p else '?'
 def draw(r):
@@ -316,12 +317,13 @@ def pay_tax(r):
  q=r['pending'];a=player(r,q['actor']);t=player(r,q['taxClaimant']);n=transfer(a,t,1)
  log(r,f"{t['name']} collected {n} coin from {a['name']} as tax.");tax_window(r)
 
-def create_room(pid,n):
+def create_room(auth,n):
  sweep()
  if len(rooms)>=MAX_ROOMS:raise ValueError('The server is busy. Try again later.')
  code=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(5))
  while code in rooms:code=''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(5))
- r={'code':code,'host':pid,'players':[{'id':pid,'name':n,'coins':0,'cards':[],'sockets':set()}],'started':False,'deck':[],'bank':200,'turn':pid,'round':1,'phase':'lobby','pending':None,'log':[],'passes':[],'losses':[],'resume':None,'updated':time.time(),'chat':[],'diceRounds':[],'diceReady':[],'firstPlayer':None}
+ pid=secrets.token_urlsafe(8)
+ r={'code':code,'host':pid,'players':[{'id':pid,'auth':auth,'name':n,'coins':0,'cards':[],'sockets':set()}],'started':False,'deck':[],'bank':200,'turn':pid,'round':1,'phase':'lobby','pending':None,'log':[],'passes':[],'losses':[],'resume':None,'updated':time.time(),'chat':[],'diceRounds':[],'diceReady':[],'firstPlayer':None}
  rooms[code]=r;return r
 
 @app.websocket('/ws')
@@ -337,21 +339,21 @@ async def socket(ws:WebSocket):
     if typ not in ('create','join'):raise ValueError('Create or join a room first.')
     n=str(msg.get('name','')).strip()[:24]
     if not n:raise ValueError('Enter your name.')
-    token=str(msg.get('token') or secrets.token_urlsafe(20))[:120]
+    auth=str(msg.get('token') or secrets.token_urlsafe(24))[:200]
     if typ=='create':
-     r=create_room(token,n)
+     r=create_room(auth,n);pid=r['host']
     else:
      code=str(msg.get('code','')).strip().upper();r=rooms.get(code)
      if not r:raise ValueError('Room not found. Check the code.')
      if sum(len(x['sockets']) for x in r['players'])>=MAX_SOCKETS_PER_ROOM:raise ValueError('Room has too many connections.')
-     existing=player(r,token)
+     existing=player_by_auth(r,auth)
      if existing:
-      pid=token
+      pid=existing['id']
      elif r['started'] or len(r['players'])>=10:raise ValueError('Room is started or full. Only existing players may reconnect.')
      else:
       if any(x['name'].lower()==n.lower() for x in r['players']):raise ValueError('Choose a different name.')
-      r['players'].append({'id':token,'name':n,'coins':0,'cards':[],'sockets':set()})
-    pid=token;player(r,pid)['sockets'].add(ws);await ws.send_json({'type':'joined','code':r['code'],'token':pid});await broadcast(r);continue
+      pid=secrets.token_urlsafe(8);r['players'].append({'id':pid,'auth':auth,'name':n,'coins':0,'cards':[],'sockets':set()})
+    player(r,pid)['sockets'].add(ws);await ws.send_json({'type':'joined','code':r['code'],'token':auth});await broadcast(r);continue
    if typ=='ping':await ws.send_json({'type':'pong'});continue
    try:
     execute(r,pid,msg);r['updated']=time.time();await broadcast(r)
