@@ -118,7 +118,8 @@ def resolve_action(r):
   q['taxDone']=[];return tax_window(r)
  if action=='Colonel':
   pay(r,a,4)
-  role=q['accused'];match=role in t['cards']
+  role=q['accused']
+  match=role in t['cards']
   if match:
    t['cards'].remove(role);discard(r,role);log(r,f"{t['name']} revealed {role} — Colonel accusation SUCCESS. Card removed.")
    if not alive(t):log(r,f"{t['name']} was eliminated.")
