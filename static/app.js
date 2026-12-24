@@ -1,0 +1,100 @@
+const artwork={'Police':'police','Colonel':'colonel','Thief':'thief','Terrorist':'terrorist','Tax Agent':'tax-agent','Business Woman':'business-woman','Politician':'politician'};const roles=Object.keys(artwork);let ws=null,s=null,shownHand=[],handUndo=null,playerSort='seat',accusing=null,shownStep='',token=localStorage.getItem('elmakina-player-token')||'',selected=[],pendingLogin=null;const $=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));function card(role,click=''){return `<img class="playing ${click.includes('data-')?'pick':''}" src="/static/cards/${artwork[role]}.png" alt="${esc(role)}" ${click}>`};function me(){return s?.players.find(p=>p.id===s.you)}function person(id){return s?.players.find(p=>p.id===id)?.name||'Someone'}function toast(text){let e=$('toast');e.textContent=text;e.classList.remove('hidden');setTimeout(()=>e.classList.add('hidden'),4500)}function send(type,data={}){if(ws?.readyState!==1)return toast('Connection lost. Reconnecting...');ws.send(JSON.stringify({type,...data}))}function connect(data){pendingLogin=data;const scheme=location.protocol==='https:'?'wss':'ws';ws=new WebSocket(`${scheme}://${location.host}/ws`);$('connection').textContent='● CONNECTING';ws.onopen=()=>{send(data.type,{...data,token});$('connection').textContent='● LIVE'};ws.onmessage=ev=>{const d=JSON.parse(ev.data);if(d.type==='error'){toast(d.message);return}if(d.type==='joined'){token=d.token;localStorage.setItem('elmakina-player-token',token);history.replaceState({},'',`/?room=${d.code}`)}if(d.type==='state'){s=d.state;render()}};ws.onclose=()=>{$('connection').textContent='● DISCONNECTED';if(pendingLogin)setTimeout(()=>{if(ws.readyState===3)connect(pendingLogin)},2500)}}
+function startPage(){let code=new URLSearchParams(location.search).get('room')||'';$('app').innerHTML=`<section class="panel intro"><div class="eyebrow">REAL-TIME MULTIPLAYER</div><h1>TRUST NOBODY.<br>CLAIM ANYTHING.</h1><p class="muted">Seven roles. Twenty-one cards. One survivor. Create a private room and play with friends on separate devices.</p><label for="myname">Your player name</label><input id="myname" maxlength="24" placeholder="e.g. Yassine" autocomplete="nickname"><button class="primary magnetic wide" data-act="login" data-arg="create">Create room</button><div class="join ${code?'open':''}" id="join"><div class="join-code"><div><input id="roomcode" aria-label="Room code" value="${esc(code)}" maxlength="8" placeholder="Room code" autocomplete="off"></div></div><button id="join-button" data-act="join" aria-expanded="${!!code}" aria-controls="roomcode">Join room</button></div><p class="small">For a private match, share the room code with your friends. Each player needs their own browser.</p></section>`}
+function login(type){let name=$('myname').value.trim();if(!name)return toast('Enter a player name.');let code=$('roomcode').value.trim().toUpperCase();if(type==='join'&&!code)return toast('Enter a room code.');connect({type,name,code})}
+// Each region is only rewritten when its content changes, so a chat message no longer resets a choice in progress.
+function setHTML(id,html){const el=$(id);if(el.shownHTML===html)return false;el.shownHTML=html;el.innerHTML=html;return true}
+const figure=(key,value)=>`<span class="figure" data-count="${esc(key)}" data-value="${value}">${value}</span>`;
+function frame(){
+ $('app').innerHTML=`<div class="between" style="margin-top:20px"><div><div class="eyebrow">ROOM CODE</div><div class="code" id="room-code"></div></div><button class="outline copy-link" id="copy-link" data-act="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Copy invite link</button></div><div class="layout"><div><div class="tabletop spotlight"><div class="table-others" id="seats"></div><div class="table-center" id="bank"></div><div class="table-self"><div id="self"></div><div class="hand" id="hand"></div><div class="hand-tools"><span class="small" id="hand-status" role="status"></span><button class="outline hidden" id="hand-undo" data-act="undoHand">Undo move</button></div></div></div><div id="lobby"></div><section class="panel"><div class="between"><h2>Players</h2><select id="player-sort" class="compact" aria-label="Order players by"><option value="seat">Seat order</option><option value="coins">Most coins</option><option value="cards">Most cards</option></select></div><div class="players-wrap"><span class="turn-marker" id="turn-marker" aria-hidden="true"></span><div class="players" id="players"></div></div></section></div><div class="sidebar-stack"><section class="panel controls-panel"><h2>Game actions</h2><div class="small" id="current-player"></div><div id="controls"></div></section><section class="panel"><h2>Game chat</h2><div class="chat-scroll" id="chat-list"></div><form class="chat-entry" id="chat-form"><input id="chat-input" maxlength="400" placeholder="Message players..." autocomplete="off"><button class="primary" type="submit">Send</button></form></section><section class="panel"><h2>Game log</h2><ul class="log" id="log"></ul></section>${roleGuide()}</div></div>`;
+ $('chat-form').addEventListener('submit',sendChat);
+ $('player-sort').addEventListener('change',ev=>{playerSort=ev.target.value;renderPlayers()});
+ Motion.sortable($('hand'),'.hand-card',moveCard);
+ $('hand').addEventListener('keydown',ev=>{
+  const from=[...$('hand').children].indexOf(ev.target.closest('.hand-card')),to=from+({ArrowLeft:-1,ArrowRight:1}[ev.key]||0);
+  if(from<0||to===from||to<0||to>=shownHand.length)return;
+  ev.preventDefault();glideHand(()=>moveCard(from,to));$('hand').children[to].focus();
+ });
+ new ResizeObserver(()=>placeTurn(true)).observe($('players'));
+}
+function render(){
+ if(!s)return startPage();
+ if(!$('controls'))frame();
+ const opponents=s.players.filter(x=>x.id!==s.you),self=me();
+ $('room-code').textContent=s.code;$('current-player').textContent='Current player: '+person(s.turn);
+ setHTML('seats',opponents.map(x=>`<div class="table-seat ${x.id===s.turn?'turn-seat':''}"><div class="seat-name">${esc(x.name)}</div><div class="small">${figure('seat:'+x.id,x.coins)} coins · ${x.remaining} cards</div><div>${Array.from({length:s.started?x.remaining:0},()=>'<span class="cardback"></span>').join('')}</div><div class="small">${x.connected?'● Online':'○ Offline'}</div></div>`).join('')||'<div class="small">Waiting for opponents...</div>');
+ setHTML('bank',`BANK: ${figure('bank',s.bank)} COINS`);
+ setHTML('self',`<div class="seat-name">${esc(self.name)} (You) ${s.turn===s.you&&s.started?'★':''}</div><div class="small">${figure('self',self.coins)} coins · ${self.remaining} cards</div>`);
+ const hand=Motion.arrangeHand(shownHand,s.hand);if(hand.join()!==shownHand.join())handUndo=null;
+ glideHand(()=>{shownHand=hand;renderHand()});
+ setHTML('lobby',s.phase==='lobby'?`<section class="panel"><h2>Waiting room</h2><p class="muted">${s.players.length} connected players. Two-player games deal three cards each; games with three or more deal two.</p>${s.host===s.you?`<button class="primary magnetic" ${s.players.length<2?'disabled':''} data-send="start">Roll dice & start (${s.players.length} players)</button>`:'<p>Waiting for host to roll dice and begin.</p>'}</section>`:'');
+ renderPlayers();controls();
+ if(setHTML('chat-list',(s.chat||[]).map(m=>`<div class="chat-line"><b>${esc(m.player)}:</b> ${esc(m.text)}</div>`).join('')||'<p class="small">No messages yet.</p>'))$('chat-list').scrollTop=$('chat-list').scrollHeight;
+ setHTML('log',s.log.map(x=>`<li>${esc(x)}</li>`).join(''));
+ countFigures();
+}
+function countFigures(){for(const el of document.querySelectorAll('[data-count]'))Motion.count(el.dataset.count,el,Number(el.dataset.value))}
+/* Players panel: one marker travels to whoever's turn it is; the order is a personal view of public figures. */
+function renderPlayers(){
+ Motion.flip(()=>[...$('players').children],el=>el.dataset.key,()=>setHTML('players',Motion.sortPlayers(s.players,playerSort).map(x=>`<div class="player ${x.id===s.turn?'current':''} ${x.remaining===0&&s.started?'dead':''}" data-key="${esc(x.id)}"><b>${esc(x.name)} ${x.id===s.you?'(you)':''}</b><div class="stat">${figure('panel:'+x.id,x.coins)} coins · ${x.remaining} cards ${x.connected?'●':'○'}</div></div>`).join('')));
+ placeTurn();countFigures();
+}
+function placeTurn(instant){Motion.marker($('turn-marker'),$('players').querySelector('.current'),instant)}
+/* Your own hand: the order is yours alone, stays in this page and is never sent. */
+function renderHand(){
+ const seen={},movable=shownHand.length>1;
+ setHTML('hand',shownHand.map((role,i)=>`<div class="hand-card" data-key="${esc(role)}#${seen[role]=(seen[role]||0)+1}" ${movable?`tabindex="0" role="group" aria-label="${esc(role)}, card ${i+1} of ${shownHand.length}. Left and right arrow keys move it."`:''}>${card(role,'draggable="false"')}</div>`).join('')||'<p class="muted">Cards will appear when the game begins.</p>');
+ $('hand').classList.toggle('movable',movable);$('hand-undo').classList.toggle('hidden',!handUndo);if(!handUndo)$('hand-status').textContent='';
+}
+function glideHand(mutate){Motion.flip(()=>[...$('hand').querySelectorAll('.hand-card')],el=>el.dataset.key,mutate)}
+function moveCard(from,to){
+ handUndo=shownHand;shownHand=Motion.moveItem(shownHand,from,to);renderHand();$('hand-status').textContent=`${shownHand[to]} is now card ${to+1} of ${shownHand.length}.`;
+}
+function undoHand(){if(!handUndo)return;const order=handUndo;handUndo=null;glideHand(()=>{shownHand=order;renderHand()});$('hand').firstElementChild?.focus()}
+const roleRules={'Police':'Look at one random card of another player, then keep it or replace it with a random one. Blocked by Police.','Colonel':'Pay 4 coins and accuse a player of holding a role. If you are right, that card is removed. If you are wrong, they receive the coins, show their hand and exchange it. Blocks Terrorist.','Thief':'Steal up to 2 coins from another player. Blocked by Thief.','Terrorist':'Pay 3 coins: another player loses a card. Blocked by Colonel.','Tax Agent':'Take 1 coin from every opponent who has 7 or more. Blocks foreign aid, and may ask Business Woman for 1 coin.','Business Woman':'Take 4 coins from the bank. Each opponent may claim Tax Agent to ask you for 1 coin.','Politician':'Draw as many cards as you hold, then choose which to keep.'};
+function roleGuide(){return `<section class="panel"><h2>Role guide</h2><div class="roles">${roles.map(role=>`<details class="role"><summary>${esc(role)}</summary><div class="role-body">${card(role)}<p>${esc(roleRules[role])}</p></div></details>`).join('')}</div></section>`}
+function sendChat(ev){ev.preventDefault();const inp=$('chat-input');const message=inp?.value.trim();if(message){send('chat',{message});inp.value='';}}
+function optionPlayers(includeSelf=false){return s.players.filter(x=>x.remaining>0&&(includeSelf||x.id!==s.you)).map(x=>`<option value="${esc(x.id)}">${esc(x.name)} (${x.coins} coins, ${x.remaining} cards)</option>`).join('')}
+function controls(){let e=$('controls'),q=s.pending,a=s.allowed||{},phase=s.phase;let h='';if(!a.actions)accusing=null;if(phase==='lobby')h='<p class="muted">Players are joining...</p>';else if(phase==='dice'){const rounds=(s.diceRounds||[]).map((round,i)=>`<div><b>Roll ${i+1}</b><div class="dice-round">${round.map(x=>`<div class="dice-tile"><span>${esc(x.name)}</span><span class="dice-face">⚄ ${x.roll}</span></div>`).join('')}</div></div>`).join('');h=`<div class="notice">Dice results — ${esc(person(s.firstPlayer))} starts!</div>${rounds}<button class="primary" ${s.diceReady.includes(s.you)?'disabled':''} data-send="dice_ready">${s.diceReady.includes(s.you)?'Waiting for others...':'Ready to play'}</button>`;}else if(phase==='finished')h=`<div class="notice">🏆 ${esc(s.winner)} won the game!</div>`;else if(accusing)h=accusation();else if(a.actions){h=`<div class="notice">It's your turn. Pick an action.</div><label for="target">Target player</label><select id="target">${optionPlayers()}</select><div class="actions">${[['income','+1 income'],['aid','+2 foreign aid'],['coup','Coup (-7)'],['Police','Police'],['Colonel','Colonel (-4)'],['Thief','Thief'],['Terrorist','Terrorist (-3)'],['Tax Agent','Tax Agent'],['Business Woman','Business Woman'],['Politician','Politician']].map(([id,label])=>`<button ${id==='coup'&&me().coins<7||id==='Terrorist'&&me().coins<3||id==='Colonel'&&me().coins<4?'disabled':''} data-act="takeAction" data-arg="${id}">${label}</button>`).join('')}</div>`}
+else if(phase==='reaction'){h=`<div class="notice"><b>${esc(person(q.actor))}</b> declared <b>${esc(q.action)}</b>${q.target?' against '+esc(person(q.target)):''}${q.action==='Colonel'&&q.accused?' of holding '+esc(q.accused):''}${q.action==='Politician'?' and wants to exchange cards':''}.${q.action==='Business Woman'?' Every opponent may independently request a coin as Tax Agent. The Business Woman may challenge each claim.':''}</div>`;if(a.canTax)h+=`<button class="primary" data-send="tax">Claim Tax Agent: request 1 coin</button> `;if(a.canChallenge)h+=`<button class="danger" data-send="challenge">Challenge: You're lying!</button> `;if(a.canBlock)h+=`<button data-send="block">Block as ${esc({'aid':'Tax Agent','Police':'Police','Thief':'Thief','Terrorist':'Colonel'}[q.action])}</button> `;if(a.canPass)h+=`<button class="outline" data-send="pass">Allow / pass</button>`;if(!a.canPass&&!a.canChallenge&&!a.canBlock)h+='<p class="muted">Waiting for other players to respond.</p>'}
+else if(phase==='blockReaction'){h=`<div class="notice">${esc(person(q.blocker))} claims ${esc(q.blockRole)} to block ${esc(person(q.actor))}.</div>`;if(a.canChallenge)h+=`<button class="danger" data-send="challenge">Challenge blocker</button> `;if(a.canPass)h+=`<button data-send="pass">Accept block / pass</button>`;if(!a.canChallenge)h+='<p class="muted">Waiting for other players.</p>'}
+else if(phase==='loss'){if(a.lose)h=`<div class="notice">You must lose one card: ${esc(s.lossReason)}</div><p class="small">Choose a card to discard secretly. The discarded card immediately returns to the draw deck.</p><div class="hand">${s.hand.map((x,i)=>card(x,`role="button" tabindex="0" data-send="lose" data-payload='{"index":${i}}'`)).join('')}</div>`;else h='<p class="muted">A player is choosing a card to discard privately.</p>'}
+else if(phase==='coup'){h=a.survive?`<div class="notice">You were targeted by a coup. Pay 9 coins to survive or lose one card.</div><div class="actions"><button class="primary" ${me().coins<9?'disabled':''} data-send="coup" data-payload='{"survive":true}'>Pay 9 coins</button><button class="danger" data-send="coup" data-payload='{"survive":false}'>Lose a card</button></div>`:'<p class="muted">Target is deciding whether to survive.</p>'}
+else if(phase==='police'){h=a.inspect?`<p>Inspected card belonging to ${esc(person(q.target))}:</p>${card(s.inspectedCard)}<div class="actions"><button data-send="police" data-payload='{"replace":false}'>Keep card</button><button class="primary" data-send="police" data-payload='{"replace":true}'>Replace card randomly</button></div>`:'<p class="muted">Police is privately inspecting a card.</p>'}
+else if(phase==='politician'){h=a.choose?`<p>Select exactly ${s.hand.length} cards to keep from your four-card (or two-card) choice.</p><div class="hand">${s.choices.map((x,i)=>`<div id="opt${i}">${card(x,`role="button" tabindex="0" aria-pressed="false" data-act="pick" data-arg="${i}"`)}</div>`).join('')}</div><button class="primary" style="margin-top:15px" data-act="submitPick">Keep selected cards</button>`:'<p class="muted">Politician is choosing new cards.</p>'}
+else if(phase==='colonelProof'){h=a.exchange?`<p>Colonel accusation was false. Your current cards will be publicly revealed and replaced with fresh cards.</p><div class="hand">${s.proofHand.map(x=>card(x)).join('')}</div><button class="primary" data-send="exchange">Show and exchange cards</button>`:'<p class="muted">Target is revealing and exchanging cards.</p>'}
+else if(phase==='tax'){h=`<div class="notice">Business Woman ${esc(person(q.actor))} received four coins. Every other player may individually claim Tax Agent to collect one coin.</div>`;if(a.tax)h+=`<button class="primary" data-send="tax">Claim Tax Agent: collect 1</button> `;if(a.canPass)h+=`<button data-send="pass">Pass</button>`;if(!a.tax)h+='<p class="muted">Waiting on remaining players to decide about tax.</p>'}
+else if(phase==='taxChallenge'){h=`<div class="notice">${esc(person(q.taxClaimant))} claims Tax Agent to collect from Business Woman.</div>`;if(a.canChallenge)h+=`<button class="danger" data-send="challenge">Challenge this Tax Agent</button> `;if(a.canPass)h+=`<button data-send="pass">Accept claim and pay 1 coin</button>`;if(!a.canChallenge)h+='<p class="muted">Waiting for other players.</p>'}
+else h='<p class="muted">Waiting for the next move...</p>';const step=phase+(accusing?':accuse':'');if(!setHTML('controls',h))return;selected=[];if(step!==shownStep){const back=shownStep===step+':accuse';shownStep=step;Motion.slide(e,!back)}}
+function takeAction(action){
+ const target=$('target')?.value;
+ if(action==='Colonel'){accusing={target:target||''};controls();$('colonel-role').focus();return}
+ send('action',{action,target,accused:null});
+}
+function accusation(){return `<div class="choicebox" id="colonel-accusation"><h3>Colonel accusation</h3><p class="small">Choose the role you accuse ${esc(person(accusing.target))} of holding.</p><label for="colonel-role">Accused role</label><select id="colonel-role"><option value="">Choose a role...</option>${roles.map(r=>`<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select><div class="actions"><button class="primary" data-act="confirmColonel">Confirm accusation (-4 coins)</button><button class="outline" data-act="cancelColonel">Cancel</button></div></div>`}
+function cancelColonel(){const target=accusing?.target;accusing=null;controls();if($('target'))$('target').value=target;document.querySelector('[data-arg="Colonel"]')?.focus()}
+function confirmColonel(){
+ const role=$('colonel-role')?.value;
+ if(!role)return toast('Select the role you want to accuse.');
+ const target=accusing?.target;
+ if(!target)return toast('Choose a target player.');
+ send('action',{action:'Colonel',target,accused:role});
+}
+function pick(i){let n=s.hand.length;if(selected.includes(i))selected=selected.filter(x=>x!==i);else if(selected.length<n)selected.push(i);s.choices.forEach((_,j)=>{const img=$('opt'+j).querySelector('img');img.classList.toggle('selected',selected.includes(j));img.setAttribute('aria-pressed',selected.includes(j))})}
+function submitPick(){if(selected.length!==s.hand.length)return toast(`Select ${s.hand.length} cards.`);send('politician',{indices:selected})}
+function join(){
+ const row=$('join');if(row.classList.contains('open'))return login('join');
+ row.classList.add('open');$('join-button').setAttribute('aria-expanded','true');$('roomcode').focus();
+}
+let copiedTimer=0;
+function copy(){navigator.clipboard.writeText(location.href).then(()=>{toast('Invite link copied');$('copy-link').classList.add('is-done');clearTimeout(copiedTimer);copiedTimer=setTimeout(()=>$('copy-link')?.classList.remove('is-done'),1600)}).catch(()=>toast('Could not copy. Share the room code instead.'))}
+const acts={login,join,copy,undoHand,takeAction,confirmColonel,cancelColonel,submitPick,pick:i=>pick(Number(i))};
+document.addEventListener('click',ev=>{
+ const el=ev.target.closest('[data-act],[data-send]');if(!el||el.disabled)return;
+ if(el.dataset.act)acts[el.dataset.act](el.dataset.arg);else send(el.dataset.send,JSON.parse(el.dataset.payload||'{}'));
+});
+document.addEventListener('keydown',ev=>{
+ if((ev.key==='Enter'||ev.key===' ')&&ev.target.matches('img[role=button]')){ev.preventDefault();ev.target.click()}
+ if(ev.key==='Enter'&&ev.target.id==='roomcode')login('join');
+});
+Motion.keyboardPress();Motion.details('.role');Motion.pointerEffects();
+startPage();
