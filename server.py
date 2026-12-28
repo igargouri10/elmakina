@@ -29,6 +29,10 @@ def origin_ok(origin):
  if o in ALLOWED_ORIGINS:return True
  u=urlparse(o);return u.scheme in ('http','https') and u.hostname in ('localhost','127.0.0.1','::1')
 def client_ip(ws):
+ # Cloudflare sits in front of Render and sets this header itself, so a visitor cannot forge it.
+ # The first x-forwarded-for value can be forged; it is only a fallback for hosts without Cloudflare.
+ cf=ws.headers.get('cf-connecting-ip')
+ if cf:return cf.strip()
  xff=ws.headers.get('x-forwarded-for')
  if xff:return xff.split(',')[0].strip()
  return ws.client.host if ws.client else 'unknown'
