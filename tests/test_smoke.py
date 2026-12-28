@@ -65,6 +65,19 @@ def test_per_ip_room_cap(monkeypatch):
             assert b.receive_json()["type"] == "error"
 
 
+def test_forged_forwarded_for_cannot_bypass_room_cap(monkeypatch):
+    server.rooms.clear()
+    monkeypatch.setattr(server, "MAX_ROOMS_PER_IP", 1)
+    kinds = []
+    for forged in ("198.51.100.1", "198.51.100.2"):
+        headers = {"origin": "http://localhost", "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": f"{forged}, 203.0.113.7"}
+        with TestClient(server.app).websocket_connect("/ws", headers=headers) as ws:
+            ws.send_json({"type": "create", "name": "Ali"})
+            kinds.append(ws.receive_json()["type"])
+    server.rooms.clear()
+    assert kinds == ["joined", "error"]
+
+
 def test_sweep_removes_idle_rooms():
     server.rooms.clear()
     r = server.create_room("tok", "Ana")
